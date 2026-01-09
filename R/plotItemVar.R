@@ -15,23 +15,22 @@
 #' @export
 
 plotItemVar <- function(my_data, block_name, trial_blocks, item_name, trial_latency, trial_error){
-  
+
   by_item_var <- my_data %>%
-    group_by_(item_name) %>%
-    filter_(interp(~ x > 180 & x < 10000, x = as.name(trial_latency)),
-            interp(~ y == 0, y = as.name(trial_error)),
-            interp(~ z %in% trial_blocks, z = as.name(block_name))) %>%
-    summarise_(mean_rt = interp(~ mean(x), x = as.name(trial_latency)),
-               rt_se = interp(~ sd(x)/length(x), x = as.name(trial_latency))) %>%
-    mutate_(item_name = interp(~ factor(a, levels = a[order(mean_rt)]),
-                               a = as.name(item_name)))
-  
-  ggplot(by_item_var, aes_string(x = "item_name", y = "mean_rt")) +
+    group_by(.data[[item_name]]) %>%
+    filter(.data[[trial_latency]] > 180 & .data[[trial_latency]] < 10000,
+           .data[[trial_error]] == 0,
+           .data[[block_name]] %in% trial_blocks) %>%
+    summarise(mean_rt = mean(.data[[trial_latency]]),
+              rt_se = sd(.data[[trial_latency]])/length(.data[[trial_latency]]), .groups = "drop") %>%
+    mutate(item_name = factor(.data[[item_name]], levels = .data[[item_name]][order(mean_rt)]))
+
+  ggplot(by_item_var, aes(x = item_name, y = mean_rt)) +
     geom_errorbar(aes(ymin = by_item_var$mean_rt - 2 * by_item_var$rt_se,
                       ymax = by_item_var$mean_rt + 2 * by_item_var$rt_se), width = 0) +
     geom_point() +
     labs(x = "\nItem", y = "Mean Reaction Time\n") +
     coord_flip() +
     theme_bw()
-  
+
 }
