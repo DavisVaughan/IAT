@@ -1,3 +1,8 @@
+# Suppress R CMD check notes for dplyr variables
+utils::globalVariables(c("FAST", "FASTM", "total", "SUBEXCL", "block_pairs",
+                         "DIFF1", "DIFF2", "AS1", "AS2", "CS1", "CS2",
+                         "IAT1", "IAT2", "mean_rt", "prop_errors"))
+
 #' Clean IAT data using the updated D-Scoring algorithm
 #' 
 #' Transform a dataframe with trial latencies (stored as one line per trial) 
@@ -51,123 +56,116 @@
 #' 
 #' d_score <- rbind(dscore_first, dscore_second)
 #'                                                       
-#' @import dplyr lazyeval
+#' @import dplyr
 #' @importFrom stats reshape sd
 #' @export
 
 cleanIAT <- function(my_data, block_name, trial_blocks, session_id, trial_latency, trial_error, v_error, v_extreme, v_std){
-  
+
   # Step 1: Include data from B3, B4, B6, B7
   # Step 1 has been removed so all data is at least partially analyzed
-  
+
   # Step 2a: Eliminate trial latencies > 10,000ms and < 0ms
-  
+
   my_tbl <- my_data %>%
-    tbl_df() %>%
-    group_by_(session_id) %>%
+    tibble::as_tibble() %>%
+    group_by(.data[[session_id]]) %>%
     mutate(SUBEXCL = 0) %>%
-    filter_(interp(~ x < 10000 & x >= 0, x = as.name(trial_latency)))
+    filter(.data[[trial_latency]] < 10000 & .data[[trial_latency]] >= 0)
   
   # Step 2b: Mark subjects for whom more than 10% of trials have latencies < 300ms with a 1
-  
+
   fast_tbl <- my_tbl %>%
-    filter_(interp(~ x %in% trial_blocks, x = as.name(block_name))) %>%
-    group_by_(session_id, block_name) %>%
-    summarise_(FAST = interp(~ sum(x < 300)/length(x), x = as.name(trial_latency))) %>%
-    summarise_(FASTM = interp(~ mean(y), y = as.name("FAST")))
+    filter(.data[[block_name]] %in% trial_blocks) %>%
+    group_by(.data[[session_id]], .data[[block_name]]) %>%
+    summarise(FAST = sum(.data[[trial_latency]] < 300)/length(.data[[trial_latency]]), .groups = "drop_last") %>%
+    summarise(FASTM = mean(FAST), .groups = "drop")
               
-  my_tbl$SUBEXCL[data.frame(my_tbl)[, session_id] %in% 
-                   data.frame(filter_(fast_tbl, interp(~ z > 0.10, z = as.name("FASTM"))))[, session_id]] <- 1
-  
+  my_tbl$SUBEXCL[data.frame(my_tbl)[, session_id] %in%
+                   data.frame(filter(fast_tbl, FASTM > 0.10))[, session_id]] <- 1
+
   # Step 2c: Mark subjects with any missing blocks with a 2
-  
+
   num_blocks <- my_tbl %>%
-    summarise_(total = interp(~ sum(unique(x) %in% trial_blocks), x = as.name(block_name))) %>%
-    filter_(interp(~ x < 4, x = as.name("total")))
+    summarise(total = sum(unique(.data[[block_name]]) %in% trial_blocks)) %>%
+    filter(total < 4)
   
   my_tbl$SUBEXCL[data.frame(my_tbl)[, session_id] %in% data.frame(num_blocks)[, session_id]] <- 2
 
   # Step 3: Use all trials (in the conventional algorithm) the first two trials of each
   # block would be dropped here
-  
+
   # Step 4: No extreme value treatment <or> delete trial with latencies < 400ms
-  
+
   if(v_extreme == 1){
-    
+
     my_tbl_sub <- my_tbl %>%
-      group_by_(session_id, block_name)
-  
+      group_by(.data[[session_id]], .data[[block_name]])
+
   } else if(v_extreme == 2){
-    
+
     my_tbl_sub <- my_tbl %>%
-      filter_(interp(~ x >= 400, x = as.name(trial_latency))) %>%
-      group_by_(session_id, block_name)
-    
+      filter(.data[[trial_latency]] >= 400) %>%
+      group_by(.data[[session_id]], .data[[block_name]])
+
   } else stop("Please enter a v_extreme value of 1 or 2.")
   
   # Step 5: Compute mean of correct latencies for each block
   # If v_error = 1 then means and SDs will be calculated for the entire set of latencies
   # IF v_error = 2 then the algorithm will replace error trial latencies with blockmean + 600
   # (where blockmean is mean of correct responses only)
-  
+
   block_speed <- my_tbl %>%
-    group_by_(session_id, block_name) %>%
-    summarise_(F = interp(~ sum(y < 300)/length(y), y = as.name(trial_latency)))
-  
+    group_by(.data[[session_id]], .data[[block_name]]) %>%
+    summarise(F = sum(.data[[trial_latency]] < 300)/length(.data[[trial_latency]]), .groups = "drop")
+
   block_errors <- my_tbl_sub %>%
-    group_by_(session_id, block_name) %>%
-    summarise_(E = interp(~ sum(x)/length(x), x = as.name(trial_error)))
-  
+    group_by(.data[[session_id]], .data[[block_name]]) %>%
+    summarise(E = sum(.data[[trial_error]])/length(.data[[trial_error]]), .groups = "drop")
+
   block_extras <- full_join(block_errors, block_speed, by = c(session_id, block_name))
   
   if(v_error == 1){
-    
+
     block_means <- my_tbl_sub %>%
-      summarise_(SUBEXCL = interp(~ unique(z), z = as.name("SUBEXCL")),
-                 M = interp(~ mean(x), x = as.name(trial_latency)),
-                 N = interp(~ length(x), x = as.name(trial_latency))) %>%
+      summarise(SUBEXCL = unique(SUBEXCL),
+                M = mean(.data[[trial_latency]]),
+                N = length(.data[[trial_latency]]), .groups = "drop") %>%
       full_join(block_extras, by = c(session_id, block_name)) %>%
       full_join(fast_tbl, by = session_id)
-    
+
   } else if(v_error == 2){
-    
+
     my_tbl_sub <- my_tbl_sub %>%
-      summarise_(new_latency = interp(~ mean(x[y == 0]) + 600,
-                                      x = as.name(trial_latency),
-                                      y = as.name(trial_error))) %>%
+      summarise(new_latency = mean(.data[[trial_latency]][.data[[trial_error]] == 0]) + 600, .groups = "drop") %>%
       full_join(my_tbl_sub, by = c(session_id, block_name))
-    
+
     my_tbl_sub[, trial_latency] <- ifelse(data.frame(my_tbl_sub)[, trial_error] == 0,
                                           data.frame(my_tbl_sub)[, trial_latency],
                                           data.frame(my_tbl_sub)[, "new_latency"])
-    
+
     my_tbl_sub$new_latency <- NULL
-    
+
     block_means <- my_tbl_sub %>%
-      group_by_(session_id, block_name) %>%
-      summarise_(SUBEXCL = interp(~ unique(z), z = as.name("SUBEXCL")),
-                 M = interp(~ mean(x), x = as.name(trial_latency)),
-                 N = interp(~ length(x), x = as.name(trial_latency))) %>%
+      group_by(.data[[session_id]], .data[[block_name]]) %>%
+      summarise(SUBEXCL = unique(SUBEXCL),
+                M = mean(.data[[trial_latency]]),
+                N = length(.data[[trial_latency]]), .groups = "drop") %>%
       full_join(block_extras, by = c(session_id, block_name)) %>%
       full_join(fast_tbl, by = session_id)
-    
+
   } else stop("Please pick a value of 1 or 2 for v_error.")
   
   # Step 6: Compute pooled SD for B3 & B6, and separately for B4 & B7.
   # If v_std is 1, the block SD is performed including error trials (corrected or not)
   # If v_std is 2, the block SD is performed on correct responses only
-  
+
   my_tbl_sds <- my_tbl_sub %>%
-    filter_(interp(~ x %in% trial_blocks, x = as.name(block_name))) %>%
-    mutate_(block_pairs = interp(~ ifelse(x %in% trial_blocks[c(1, 3)], "S1", "S2"),
-                                 x = as.name(block_name))) %>%
-    group_by_(session_id, "block_pairs") %>%
-    summarise_(A = interp(~ sd(x[y == 0 | y == 1]),
-                          x = as.name(trial_latency),
-                          y = as.name(trial_error)),
-               C = interp(~ sd(x[y == 0]),
-                          x = as.name(trial_latency),
-                          y = as.name(trial_error))) %>%
+    filter(.data[[block_name]] %in% trial_blocks) %>%
+    mutate(block_pairs = ifelse(.data[[block_name]] %in% trial_blocks[c(1, 3)], "S1", "S2")) %>%
+    group_by(.data[[session_id]], block_pairs) %>%
+    summarise(A = sd(.data[[trial_latency]][.data[[trial_error]] == 0 | .data[[trial_error]] == 1]),
+              C = sd(.data[[trial_latency]][.data[[trial_error]] == 0]), .groups = "drop") %>%
     data.frame() %>%
     reshape(v.names = c("A", "C"),
             idvar = session_id,
@@ -191,29 +189,30 @@ cleanIAT <- function(my_data, block_name, trial_blocks, session_id, trial_latenc
   
   # Step 10: Compute the two differences B6 - B3 and B7 - B4
   # Step 11: Divide each difference by associated pooled SD from step 6
-  
+
+  col_M3 <- paste0("M", trial_blocks[3])
+  col_M1 <- paste0("M", trial_blocks[1])
+  col_M4 <- paste0("M", trial_blocks[4])
+  col_M2 <- paste0("M", trial_blocks[2])
+
   tbl_diff <- my_tbl_sds %>%
-    mutate_(DIFF1 = interp(~ c - a,
-                           c = as.name(paste0("M", trial_blocks[3])),
-                           a = as.name(paste0("M", trial_blocks[1]))),
-            DIFF2 = interp(~ d - b,
-                           d = as.name(paste0("M", trial_blocks[4])),
-                           b = as.name(paste0("M", trial_blocks[2]))))
-  
+    mutate(DIFF1 = .data[[col_M3]] - .data[[col_M1]],
+           DIFF2 = .data[[col_M4]] - .data[[col_M2]])
+
   if(v_std == 1){
-    
+
     tbl_result <- tbl_diff %>%
-      mutate_(IAT1 = interp(~ DIFF1/AS1, DIFF1 = as.name("DIFF1"), AS1 = as.name("AS1")),
-              IAT2 = interp(~ DIFF2/AS2, DIFF2 = as.name("DIFF2"), AS2 = as.name("AS2"))) %>%
-      mutate_(IAT =  interp(~ (IAT1 + IAT2)/2, IAT1 = as.name("IAT1"), IAT2 = as.name("IAT2")))
-      
+      mutate(IAT1 = DIFF1/AS1,
+             IAT2 = DIFF2/AS2) %>%
+      mutate(IAT = (IAT1 + IAT2)/2)
+
   } else if(v_std == 2){
-    
+
     tbl_result <- tbl_diff %>%
-      mutate_(IAT1 = interp(~ DIFF1/CS1, DIFF1 = as.name("DIFF1"), CS1 = as.name("CS1")),
-              IAT2 = interp(~ DIFF2/CS2, DIFF2 = as.name("DIFF2"), CS2 = as.name("CS2"))) %>%
-      mutate_(IAT =  interp(~ (IAT1 + IAT2)/2, IAT1 = as.name("IAT1"), IAT2 = as.name("IAT2")))
-    
+      mutate(IAT1 = DIFF1/CS1,
+             IAT2 = DIFF2/CS2) %>%
+      mutate(IAT = (IAT1 + IAT2)/2)
+
   } else stop("Please enter a v_std value of 1 or 2.")
 
   return(tbl_result)
